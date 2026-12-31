@@ -41,13 +41,22 @@ ___
    right-click the file, choose **Open**, then **Open** again. Or run once in Terminal:
    `xattr -dr com.apple.quarantine /path/to/this/folder`
 
-**Detailed route view:** on the "View a Train Route" screen, leave the "Detailed route"
-box ticked to see every location the train passes, including junctions and stations it
-does *not* stop at (dimmed, with pass times). Untick it for stops only. Detailed mode
-uses the API's `detailed=true` flag and needs the `allowDetailed` entitlement on your
-token; without it the app automatically falls back to the standard route and says so.
+**Detailed route view:** on the "View a Train Route" screen, the route is shown as a
+table (Location, CRS, Arr, Dep, Plat, Notes). Leave the "Detailed route" box ticked to
+see every location the train passes, including junctions and stations it does *not*
+stop at (dimmed rows, pass time in Notes). Untick it to see only the stops; the header
+tells you how many passing points are hidden. Detailed mode uses the API's
+`detailed=true` flag and needs the `allowDetailed` entitlement on your token; without it
+the app falls back to stops only and says so.
 The UID box accepts a bare service UID like `J32451` (it fills in
 `gb-nr:J32451:<today>` for you) or a full unique identity like `gb-nr:J32451:2026-12-31`.
+
+**Advanced station board:** on the "View Station Board" screen, tick "Advanced (show
+junctions + passing points)" in the filter sidebar and press **Update filters** (or
+View Station Board). Each train then also gets a "Route:" line listing every location
+on its service, with stops in bold and junctions/passing points dimmed with their pass
+time. This makes one extra API request per train shown, so it uses up your rate limit
+faster; if the limit is hit, the remaining trains say so instead of failing.
 
 **Standalone app (optional):** double-click **`Build macOS App.command`** once. It
 builds `dist/Terminal Trains`, a single arm64 executable with Python and the libraries

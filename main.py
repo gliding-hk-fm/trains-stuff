@@ -11,6 +11,11 @@ from rich.console import Console
 from rich.pretty import pprint
 from rich.align import Align
 from rich.tree import Tree
+from rich.table import Table
+from rich.console import Group
+from rich.text import Text
+from rich import box
+from rich.style import Style
 from rich.markup import escape
 
 from textual.widgets import RichLog, Button, Static, Label, Input, Select, Rule, Checkbox
@@ -46,6 +51,9 @@ with open(base / "stations.json", "r") as f:
 end_string = ""
 
 route_tree = ""
+
+crs_code = ""
+time_win = ""
 
 console = Console()
 
@@ -96,8 +104,8 @@ class StationSideBar(Static):
                 yield Button("View Station Board", id="submit-crs", variant="primary") 
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        global crs_code, time_win
         if event.button.id == "submit-crs":
+            global crs_code, time_win
             crs_code = self.query_one("#crs_code").value
             time_win = self.query_one("#time_win", Input).value
             self.screen.start_fetch(crs_code, time_win)
@@ -113,6 +121,11 @@ class FilterSideBar(Static):
             width: 100%;
             color: green;
         }
+
+        Checkbox {
+            width: 100%;
+            margin: 1 0 0 0;
+        }
         """
 
     def compose(self) -> ComposeResult:
@@ -123,15 +136,19 @@ class FilterSideBar(Static):
         yield Select(options=status_select_options, allow_blank=False, id="status-to-show")
         yield Label(content="\nFilter by arrival or departure")
         yield Select(options=arr_dep_options, allow_blank=False, id="arr-dep-to-show")
+        yield Checkbox("Advanced (show junctions + passing points)", value=False, id="advanced-mode")
         with Center():
             yield Button("Update filters", id="submit-filters", variant="primary")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "submit-filters":
-            global operator_filter, status_filter, arr_dep_filter
+            global operator_filter, status_filter, arr_dep_filter, advanced_filter
             operator_filter = self.query_one("#operator-to-show").value
             status_filter = self.query_one("#status-to-show").value
             arr_dep_filter = self.query_one("#arr-dep-to-show").value
+            advanced_filter = self.query_one("#advanced-mode", Checkbox).value
+            if crs_code:
+                self.screen.start_fetch(crs_code, time_win)
 
 class RouteSideBar(Static):
     DEFAULT_CSS = """
@@ -210,7 +227,10 @@ class TrainRoute(Screen):
     def on_mount(self) -> None:
         tree_log = self.query_one("#train-route")
         tree_log.styles.background = "black"
-        tree_log.write(route_tree)
+        if route_tree:
+            tree_log.write(route_tree)
+        else:
+            tree_log.write(Text("Enter a service UID on the left and press View route.", style="dim"))
 
     @work(thread=True, exclusive=True)
     def fetch_route(self, uid, detailed=True):
@@ -262,13 +282,21 @@ class TrainBoard(Screen):
         text_log.styles.background = "black"
         text_log.write(end_string)
 
+    def read_advanced(self):
+        global advanced_filter
+        try:
+            advanced_filter = self.query_one("#advanced-mode", Checkbox).value
+        except Exception:
+            pass
+        return advanced_filter
+
     def start_fetch(self, crs, window):
         self.query_one("#train-board", RichLog).loading = True
-        self.fetch_board(crs, window)
+        self.fetch_board(crs, window, self.read_advanced())
 
     @work(thread=True, exclusive=True)
-    def fetch_board(self, crs, window):
-        text = fetch_station_data(crs, window)
+    def fetch_board(self, crs, window, advanced=False):
+        text = fetch_station_data(crs, window, advanced)
         self.app.call_from_thread(self.show_station_data, text)
 
     def show_station_data(self, text):
@@ -359,7 +387,33 @@ def _activity_time(activity):
     return f"[{colour}]{sched}→{live}[/{colour}]"
 
 
-def _location_label(stop):
+def _is_stop(stop):
+    """True if the train calls (or starts/terminates) here, False for a
+    passing point or junction."""
+    temporal = stop.get("temporalData") or {}
+    display_as = temporal.get("displayAs")
+    if display_as == "PASS":
+        return False
+    if display_as in ("CALL", "STARTS", "TERMINATES"):
+        return True
+    return bool(temporal.get("arrival") or temporal.get("departure"))
+
+
+def _platform(stop):
+    metadata = stop.get("locationMetadata") or {}
+    platform = metadata.get("platform") or {}
+    return platform.get("actual") or platform.get("planned") or ""
+
+
+def _pass_time(stop):
+    temporal = stop.get("temporalData") or {}
+    pass_time = temporal.get("pass") or {}
+    return _fmt_time(pass_time.get("scheduleInternal") or pass_time.get("scheduleAdvertised")) or _fmt_time(
+        pass_time.get("realtimeActual") or pass_time.get("realtimeForecast")
+    )
+
+
+def _location_cells(stop):
     location = stop.get("location") or {}
     temporal = stop.get("temporalData") or {}
     metadata = stop.get("locationMetadata") or {}
@@ -367,58 +421,92 @@ def _location_label(stop):
     name = escape(str(location.get("description") or "Unknown location"))
     codes = location.get("shortCodes") or location.get("longCodes") or []
     crs = escape(str(codes[0])) if codes else ""
-
     display_as = temporal.get("displayAs")
-    arrival = temporal.get("arrival") or {}
-    departure = temporal.get("departure") or {}
-    pass_time = temporal.get("pass") or {}
+    cancelled = display_as == "CANCELLED" or temporal.get("status") == "CANCELLED"
 
-    is_stop = bool(arrival or departure)
-    if display_as is None and not is_stop:
-        display_as = "PASS"
-
-    if is_stop:
-        arr = _activity_time(arrival)
-        dep = _activity_time(departure)
-        times = []
-        if arr:
-            times.append(f"arr {arr}")
-        if dep:
-            times.append(f"dep {dep}")
-        platform = (metadata.get("platform") or {}).get("actual") or (metadata.get("platform") or {}).get("planned")
-        bits = [f"[bold]{name}[/bold]"]
-        if crs:
-            bits.append(f"[dim]({crs})[/dim]")
-        label = " ".join(bits)
-        if times:
-            label += "  [cyan]" + "  ".join(times) + "[/cyan]"
-        if platform:
-            label += f"  [dim]Plat {escape(str(platform))}[/dim]"
-        if metadata.get("isRequestStop"):
-            label += "  [dim](request stop)[/dim]"
-        if display_as == "CANCELLED" or temporal.get("status") == "CANCELLED":
-            label = f"[bold #e31220]{name}[/bold #e31220]" + (f" [dim]({crs})[/dim]" if crs else "") + "  [bold #e31220]cancelled[/bold #e31220]"
-        elif display_as == "DIVERTED":
-            label += "  [bold #e31220]diverted[/bold #e31220]"
-        elif display_as == "STARTS":
-            label += "  [dim](starts here)[/dim]"
-        elif display_as == "TERMINATES":
-            label += "  [dim](terminates here)[/dim]"
-        return label
-
-    # Passing point / junction: the train does not stop here.
-    t = _fmt_time(pass_time.get("scheduleInternal") or pass_time.get("scheduleAdvertised")) or _fmt_time(
-        pass_time.get("realtimeActual") or pass_time.get("realtimeForecast")
-    )
-    label = f"[dim]{name}"
-    if crs:
-        label += f" ({crs})"
-    if display_as == "CANCELLED":
-        label += "  cancelled"
+    notes = []
+    if cancelled:
+        notes.append("[bold #e31220]cancelled[/bold #e31220]")
     elif display_as == "DIVERTED":
-        label += "  diverted"
-    label += f"  {t}  ·  pass[/dim]" if t else "  ·  pass[/dim]"
-    return label
+        notes.append("[bold #e31220]diverted[/bold #e31220]")
+    elif display_as == "STARTS":
+        notes.append("starts here")
+    elif display_as == "TERMINATES":
+        notes.append("terminates here")
+    if metadata.get("isRequestStop"):
+        notes.append("request stop")
+
+    if _is_stop(stop):
+        arrival = temporal.get("arrival") or {}
+        departure = temporal.get("departure") or {}
+        return {
+            "name": f"[bold #e31220]{name}[/bold #e31220]" if cancelled else f"[bold]{name}[/bold]",
+            "crs": crs,
+            "arr": _activity_time(arrival),
+            "dep": _activity_time(departure),
+            "platform": escape(str(_platform(stop))),
+            "notes": ", ".join(notes),
+            "pass": False,
+        }
+
+    t = _pass_time(stop)
+    notes.insert(0, f"pass {t}" if t else "pass")
+    return {
+        "name": name,
+        "crs": crs,
+        "arr": "",
+        "dep": "",
+        "platform": escape(str(_platform(stop))),
+        "notes": ", ".join(notes),
+        "pass": True,
+    }
+
+
+def build_route_table(stops, detailed, uid, note=""):
+    """Render a list of service locations as a table. In detailed mode every
+    location is listed (stops plus junctions/passing points); otherwise only
+    the stops the train actually calls at."""
+    total = len(stops)
+    n_stops = sum(1 for s in stops if _is_stop(s))
+    n_pass = total - n_stops
+
+    if detailed:
+        shown = stops
+    else:
+        shown = [s for s in stops if _is_stop(s)] or stops
+
+    first_name = escape(str((stops[0].get("location") or {}).get("description") or "Origin"))
+    last_name = escape(str((stops[-1].get("location") or {}).get("description") or "Destination"))
+
+    title = Text()
+    title.append(f"{first_name} → {last_name}\n", style="bold")
+    title.append(uid, style="dim")
+    if detailed:
+        title.append(f"  ·  {n_stops} stops, {n_pass} passing points (detailed)", style="dim")
+    else:
+        hidden = f"  ·  {n_pass} passing points hidden, tick Detailed route to show them" if n_pass else ""
+        title.append(f"  ·  {n_stops} stops{hidden}", style="dim")
+
+    table = Table(box=box.SIMPLE_HEAD, header_style="bold cyan", padding=(0, 1), show_edge=False)
+    table.add_column("#", justify="right", style="dim", no_wrap=True)
+    table.add_column("Location")
+    table.add_column("CRS", no_wrap=True)
+    table.add_column("Arr", justify="right", no_wrap=True)
+    table.add_column("Dep", justify="right", no_wrap=True)
+    table.add_column("Plat", no_wrap=True)
+    table.add_column("Notes")
+
+    for i, stop in enumerate(shown, 1):
+        c = _location_cells(stop)
+        row_style = Style(dim=True) if c["pass"] else None
+        table.add_row(str(i), c["name"], c["crs"], c["arr"], c["dep"], c["platform"], c["notes"], style=row_style)
+
+    parts = []
+    if note:
+        parts.append(Text.from_markup(note))
+    parts.append(title)
+    parts.append(table)
+    return Group(*parts)
 
 
 def fetch_train_data(uid, detailed=True):
@@ -445,10 +533,10 @@ def fetch_train_data(uid, detailed=True):
     note = ""
 
     # Detailed mode needs the allowDetailed entitlement on the token. If the
-    # token doesn't have it, fall back to the standard stops-only route.
+    # token doesn't have it, fall back to the standard route.
     if detailed and (response.status_code in (401, 403) or "service" not in payload):
         detailed = False
-        note = "[#ffcc00]Detailed mode isn't available on this token (it needs the allowDetailed entitlement), showing the standard route instead.[/#ffcc00]"
+        note = "[#ffcc00]Detailed mode isn't available on this token (it needs the allowDetailed entitlement), showing stops only.[/#ffcc00]"
         try:
             response = request({"uniqueIdentity": uid})
         except Exception:
@@ -466,23 +554,53 @@ def fetch_train_data(uid, detailed=True):
     if not stops:
         return f"[bold #e31220]No locations returned for {escape(uid)}[/bold #e31220]"
 
-    first_name = escape(str((stops[0].get("location") or {}).get("description") or "Origin"))
-    last_name = escape(str((stops[-1].get("location") or {}).get("description") or "Destination"))
-    mode_text = "detailed route (all stops, junctions and passing points)" if detailed else "stops only"
-
-    header = f"[bold]{first_name} → {last_name}[/bold]\n[dim]{escape(uid)}  ·  {mode_text}[/dim]"
-    if note:
-        header = f"{note}\n[dim]{escape(uid)}  ·  {mode_text}[/dim]"
-
-    route = Tree(header)
-    for stop in stops[1:]:
-        route.add(_location_label(stop))
-    if len(stops) == 1:
-        route.add(_location_label(stops[0]))
-    return route
+    return build_route_table(stops, detailed, uid, note)
 
 
-def fetch_station_data(crs, window):
+def fetch_service_locations(uid, detailed=True):
+    """Fetch one service's full location list. Returns (stops, error) where
+    error is None, "rate", "connect" or "error"."""
+    uid = normalise_uid(uid)
+    params = {"uniqueIdentity": uid}
+    if detailed:
+        params["detailed"] = "true"
+    try:
+        r = requests.get("https://data.rtt.io/rtt/service", headers=headers, params=params, timeout=15)
+    except Exception:
+        return [], "connect"
+    if r.status_code == 429:
+        return [], "rate"
+    payload = _safe_json(r)
+    if detailed and (r.status_code in (401, 403) or "service" not in payload):
+        try:
+            r = requests.get("https://data.rtt.io/rtt/service", headers=headers, params={"uniqueIdentity": uid}, timeout=15)
+        except Exception:
+            return [], "connect"
+        if r.status_code == 429:
+            return [], "rate"
+        payload = _safe_json(r)
+    svc = payload.get("service")
+    if not isinstance(svc, dict):
+        return [], "error"
+    return svc.get("locations") or [], None
+
+
+def format_route_chain(stops):
+    """One-line chain of every location on the service: stops in bold,
+    junctions and passing points dimmed with their pass time."""
+    parts = []
+    for stop in stops:
+        loc = stop.get("location") or {}
+        name = escape(str(loc.get("description") or "?"))
+        if _is_stop(stop):
+            parts.append(f"[bold]{name}[/bold]")
+        else:
+            t = _pass_time(stop)
+            parts.append(f"[dim]{name} {t}[/dim]" if t else f"[dim]{name}[/dim]")
+    return " → ".join(parts)
+
+
+def fetch_station_data(crs, window, advanced=False):
     try:
         train_board = requests.get("https://data.rtt.io/gb-nr/location", headers=headers, params={"code": crs, "timeWindow": window}, timeout=10)
         if train_board.status_code == 429:
@@ -496,7 +614,7 @@ def fetch_station_data(crs, window):
     except Exception as e:
         return f"[bold #e31220]No trains found, or invalid CRS code[/bold #e31220]"
     end_string = ""
-
+    advanced_rate_limited = False
 
     for train in services:
         
@@ -644,6 +762,19 @@ def fetch_station_data(crs, window):
                 end_string += f"\nDeparture: {str(actual_dep_time)[11:16]}"
 
         end_string += f"\nUnique Identity: {train_uid}"
+
+        if advanced:
+            if advanced_rate_limited:
+                end_string += "\nRoute: [dim]skipped (rate limit reached)[/dim]"
+            else:
+                stops, err = fetch_service_locations(train_uid)
+                if err == "rate":
+                    advanced_rate_limited = True
+                    end_string += "\nRoute: [dim]skipped (rate limit reached)[/dim]"
+                elif err:
+                    end_string += "\nRoute: [dim]could not load route[/dim]"
+                else:
+                    end_string += "\nRoute: " + format_route_chain(stops)
 
         end_string += "\n\n"
 

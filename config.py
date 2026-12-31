@@ -56,4 +56,6 @@ status_filter = "All"
 arr_dep_options = [("All", "All"), ("Departure", "Departure"), ("Arrival", "Arrival")]
 arr_dep_filter = "All"
 
+advanced_filter = False
+
 button_count = 0
