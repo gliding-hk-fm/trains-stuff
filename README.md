@@ -30,6 +30,32 @@ Grrrreat! As the terminal will spit out, that token is now saved in a trusty fil
 
 From here on, the app should be fully functional. As far as I am concerned, the free version of the Realtime Trains API allows for 10 requests per minute, so basically you can either view a station board or a train's route 10 times every minute. Upgrading your token subcription improves the perks, however. Your choice though.
 ___
+### RUNNING ON MACOS (Apple Silicon) ###
+
+1. Download/unzip this folder somewhere (e.g. your Downloads or Documents).
+2. Double-click **`Terminal Trains.command`**. Terminal opens and the app starts.
+   The first time, it sets up its own Python environment in `.venv` and asks for your
+   Realtime Trains request token if you don't have a `token.ini` yet; after that it
+   just opens the app.
+3. If macOS blocks it the first time ("could not be executed" or a Gatekeeper warning),
+   right-click the file, choose **Open**, then **Open** again. Or run once in Terminal:
+   `xattr -dr com.apple.quarantine /path/to/this/folder`
+
+**Detailed route view:** on the "View a Train Route" screen, leave the "Detailed route"
+box ticked to see every location the train passes, including junctions and stations it
+does *not* stop at (dimmed, with pass times). Untick it for stops only. Detailed mode
+uses the API's `detailed=true` flag and needs the `allowDetailed` entitlement on your
+token; without it the app automatically falls back to the standard route and says so.
+The UID box accepts a bare service UID like `J32451` (it fills in
+`gb-nr:J32451:<today>` for you) or a full unique identity like `gb-nr:J32451:2026-12-31`.
+
+**Standalone app (optional):** double-click **`Build macOS App.command`** once. It
+builds `dist/Terminal Trains`, a single arm64 executable with Python and the libraries
+bundled in (built with PyInstaller, `--noupx` so it doesn't corrupt the arm64 binary).
+After that, `Terminal Trains.command` launches that standalone binary instead of the
+virtual environment. If you fork this repo, the included GitHub Action
+(`.github/workflows/macos-build.yml`) builds the same thing on a macos-14 runner.
+___
 ### Credits ###
 API used for live train and station data: Realtime Trains API (https://www.realtimetrains.com)
 Creator of Realtime Trains API: Realtime Trains (https://github.com/realtimetrains)
