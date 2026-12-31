@@ -53,8 +53,7 @@ The UID box accepts a bare service UID like `J32451` (it fills in
 builds `dist/Terminal Trains`, a single arm64 executable with Python and the libraries
 bundled in (built with PyInstaller, `--noupx` so it doesn't corrupt the arm64 binary).
 After that, `Terminal Trains.command` launches that standalone binary instead of the
-virtual environment. If you fork this repo, the included GitHub Action
-(`.github/workflows/macos-build.yml`) builds the same thing on a macos-14 runner.
+virtual environment.
 ___
 ### Credits ###
 API used for live train and station data: Realtime Trains API (https://www.realtimetrains.com)
